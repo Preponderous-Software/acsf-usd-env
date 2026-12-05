@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,22 @@ def test_multi_instance_reads_each_layers_metadata(view_stages: dict[str, Path])
     said = {p.sender: p.utterance.exact(2.0) for p in nova.interlocutors}
     assert any(said.values())
     assert nova.cycle["hot2Label"].sampled
+
+
+@pytest.mark.parametrize("damage", ["deleted", "corrupt"])
+def test_an_unopenable_instance_layer_is_refused(
+    view_stages: dict[str, Path], tmp_path: Path, damage: str
+) -> None:
+    # USD only warns about a sublayer it cannot load, so a root whose instance layer was
+    # deleted or damaged would otherwise open as a run silently missing that instance.
+    pair = tmp_path / "pair"
+    shutil.copytree(view_stages["pair"].parent, pair)
+    if damage == "deleted":
+        (pair / "Nova.usda").unlink()
+    else:
+        (pair / "Nova.usda").write_text("not usd at all")
+    with pytest.raises(StageError, match=r"Nova\.usda"):
+        load_run(pair / "run.usda")
 
 
 def test_held_is_usd_held_interpolation() -> None:
