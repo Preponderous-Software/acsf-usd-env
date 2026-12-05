@@ -46,12 +46,18 @@ def test_multi_instance_reads_each_layers_metadata(view_stages: dict[str, Path])
     assert nova.cycle["hot2Label"].sampled
 
 
-def test_a_missing_instance_layer_is_refused(view_stages: dict[str, Path], tmp_path: Path) -> None:
-    # A root whose instance layer was moved or deleted must not open as a partial run (or
-    # escape as a pxr exception); the error names the layer that is missing.
+@pytest.mark.parametrize("damage", ["deleted", "corrupt"])
+def test_an_unopenable_instance_layer_is_refused(
+    view_stages: dict[str, Path], tmp_path: Path, damage: str
+) -> None:
+    # USD only warns about a sublayer it cannot load, so a root whose instance layer was
+    # deleted or damaged would otherwise open as a run silently missing that instance.
     pair = tmp_path / "pair"
     shutil.copytree(view_stages["pair"].parent, pair)
-    (pair / "Nova.usda").unlink()
+    if damage == "deleted":
+        (pair / "Nova.usda").unlink()
+    else:
+        (pair / "Nova.usda").write_text("not usd at all")
     with pytest.raises(StageError, match=r"Nova\.usda"):
         load_run(pair / "run.usda")
 
