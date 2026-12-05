@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Generic, TypeVar
 
-from pxr import Sdf, Usd, UsdGeom
+from pxr import Sdf, Tf, Usd, UsdGeom
 
 from acsf_usd.schematic import Vec3
 
@@ -141,14 +141,21 @@ def _layer_data(stage: Usd.Stage) -> dict[str, Any]:
     return dict(stage.GetRootLayer().customLayerData)
 
 
-def _instance_layer_data(stage: Usd.Stage) -> dict[str, dict[str, Any]]:
-    """customLayerData of each sublayer of a multi-instance root, keyed by instance prim name."""
+def _instance_layer_data(stage: Usd.Stage, path: Path) -> dict[str, dict[str, Any]]:
+    """customLayerData of each sublayer of a multi-instance root, keyed by instance prim name.
+
+    USD only warns about a sublayer it cannot load and opens the stage without it, so a deleted
+    or damaged instance layer is refused here rather than shown as a run missing that instance.
+    """
     out: dict[str, dict[str, Any]] = {}
     root = stage.GetRootLayer()
     for sub in root.subLayerPaths:
-        layer = Sdf.Layer.FindOrOpenRelativeToLayer(root, sub)
+        try:
+            layer = Sdf.Layer.FindOrOpenRelativeToLayer(root, sub)
+        except Tf.ErrorException:  # present but not a readable layer
+            layer = None
         if layer is None:
-            continue
+            raise StageError(f"{path}: cannot open instance layer {sub}")
         inst = layer.GetPrimAtPath("/World/Instances")
         if inst is None:
             continue
@@ -187,7 +194,7 @@ def load_run(path: Path) -> RunView:
         raise StageError(f"{path}: cannot be opened as a USD stage")
     data = _layer_data(stage)
     version = check_metadata(data, path)
-    per_layer = _instance_layer_data(stage)
+    per_layer = _instance_layer_data(stage, path)
     parent = stage.GetPrimAtPath("/World/Instances")
     if not parent:
         raise StageError(f"{path}: no /World/Instances in the stage")
