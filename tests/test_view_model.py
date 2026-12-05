@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,16 @@ def test_multi_instance_reads_each_layers_metadata(view_stages: dict[str, Path])
     said = {p.sender: p.utterance.exact(2.0) for p in nova.interlocutors}
     assert any(said.values())
     assert nova.cycle["hot2Label"].sampled
+
+
+def test_a_missing_instance_layer_is_refused(view_stages: dict[str, Path], tmp_path: Path) -> None:
+    # A root whose instance layer was moved or deleted must not open as a partial run (or
+    # escape as a pxr exception); the error names the layer that is missing.
+    pair = tmp_path / "pair"
+    shutil.copytree(view_stages["pair"].parent, pair)
+    (pair / "Nova.usda").unlink()
+    with pytest.raises(StageError, match=r"Nova\.usda"):
+        load_run(pair / "run.usda")
 
 
 def test_held_is_usd_held_interpolation() -> None:
