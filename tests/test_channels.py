@@ -10,9 +10,16 @@ import pytest
 from pxr import Usd
 
 from acsf_usd.cli import main
+from acsf_usd.model import CycleTrace, Event, IndexedEvent, IndexedJournal
 from acsf_usd.reader import read_instance
 from acsf_usd.stage.build import ExportOptions, build_instance_stage, write_stage
-from acsf_usd.stage.channels import perception_source, sender_prim_names
+from acsf_usd.stage.channels import (
+    CycleData,
+    collect,
+    journaled_mood_dims,
+    perception_source,
+    sender_prim_names,
+)
 from tests.conftest import GOLDEN, INSTANCES
 
 NOVA = "/World/Instances/Nova"
@@ -267,6 +274,130 @@ def test_sender_prim_names_are_collision_free() -> None:
         "Dana?": "Dana__2",
         "Robin": "Robin",
     }
+
+
+# --- collect and journaled_mood_dims --------------------------------------------------
+
+
+def _ev(
+    cycle: int,
+    kind: str,
+    content: str = "",
+    timestamp: str = "",
+    trace: CycleTrace | None = None,
+    **extras: object,
+) -> IndexedEvent:
+    event = Event(
+        line_no=0, type=kind, timestamp=timestamp, content=content, extras=extras, cycle=trace
+    )
+    return IndexedEvent(event=event, cycle=cycle)
+
+
+def test_collect_of_no_events_is_empty() -> None:
+    assert collect(()) == {}
+
+
+def test_collect_groups_text_channels_by_cycle_in_journal_order() -> None:
+    cycles = collect(
+        [
+            _ev(1, "perception", "p1", "t-perception"),
+            _ev(1, "thought", "a", "t-thought-a"),
+            _ev(1, "reflection", "r1"),
+            _ev(1, "thought", "b", "t-thought-b"),
+            _ev(3, "thought", "c", "t-thought-c"),
+        ]
+    )
+    # Only cycles that carry an event get an entry: the gap (cycle 2) is filled by the caller.
+    assert sorted(cycles) == [1, 3]
+    first = cycles[1]
+    assert (first.thoughts, first.reflections, first.perceptions) == (["a", "b"], ["r1"], ["p1"])
+    assert first.first_timestamp == "t-perception"
+    assert first.thought_timestamp == "t-thought-a"
+    assert first.timestamp == "t-thought-a"
+    assert cycles[3].thoughts == ["c"]
+
+
+def test_cycle_timestamp_falls_back_to_its_first_timestamped_event() -> None:
+    cycles = collect([_ev(2, "perception", "p", ""), _ev(2, "reflection", "r", "t-reflection")])
+    # An empty timestamp does not count as the first one.
+    assert cycles[2].first_timestamp == "t-reflection"
+    assert cycles[2].thought_timestamp == ""
+    assert cycles[2].timestamp == "t-reflection"
+    assert CycleData().timestamp == ""
+
+
+def test_collect_keeps_the_last_identity_shift_and_cycle_trace() -> None:
+    cycles = collect(
+        [
+            _ev(1, "identity_shift", "first self"),
+            _ev(1, "cycle", trace=CycleTrace(thought_count=1, metacognitive_label="early")),
+            _ev(1, "cycle", trace=CycleTrace(thought_count=1, metacognitive_label="late")),
+            _ev(1, "cycle"),  # a cycle event whose thought_count did not parse
+            _ev(1, "identity_shift", "second self"),
+        ]
+    )
+    assert cycles[1].identity_shift == "second self"
+    assert cycles[1].trace == CycleTrace(thought_count=1, metacognitive_label="late")
+    assert cycles[1].unknown == {}
+
+
+def test_collect_memory_counts_and_consolidation_totals() -> None:
+    cycles = collect(
+        [
+            _ev(1, "memory", "m", long_term_count=4),
+            _ev(1, "consolidation", "c", long_term_total=6, stored=2),
+            _ev(1, "consolidation", "c", stored=3),
+            _ev(1, "memory", "m", long_term_count=True),
+            _ev(1, "consolidation", "c", stored="5"),
+            _ev(2, "consolidation", "c", long_term_total=9),
+            _ev(2, "memory", "m", long_term_count=8),
+        ]
+    )
+    # The latest integer count in a cycle wins; booleans and strings are not counts.
+    assert (cycles[1].long_term_count, cycles[1].consolidation_stored) == (6, 5)
+    assert (cycles[2].long_term_count, cycles[2].consolidation_stored) == (8, 0)
+
+
+def test_collect_utterances_by_recipient_with_unknown_fallback() -> None:
+    cycles = collect(
+        [
+            _ev(1, "utterance", "hello", to="Dana", in_reply_to="hi"),
+            _ev(1, "utterance", "again", to="Dana"),
+            _ev(1, "utterance", "nobody"),
+            _ev(1, "utterance", "empty", to="", in_reply_to=7),
+            _ev(1, "utterance", "number", to=5),
+        ]
+    )
+    assert cycles[1].utterances == {
+        "Dana": [("hello", "hi"), ("again", "")],
+        "unknown": [("nobody", ""), ("empty", ""), ("number", "")],
+    }
+
+
+def test_collect_passes_unknown_event_types_through() -> None:
+    cycles = collect(
+        [
+            _ev(4, "custom_probe", "x"),
+            _ev(4, "custom_probe", "y"),
+            _ev(4, "other", "z"),
+            _ev(4, "consolidation", "known"),
+        ]
+    )
+    assert cycles[4].unknown == {"custom_probe": ["x", "y"], "other": ["z"]}
+
+
+def test_journaled_mood_dims_unions_every_cycle_events_mood() -> None:
+    journal = IndexedJournal(
+        events=(
+            _ev(1, "thought", "t"),
+            _ev(1, "cycle", trace=CycleTrace(thought_count=1, mood={"curiosity": 0.5})),
+            _ev(2, "cycle", trace=CycleTrace(thought_count=2)),
+            _ev(3, "cycle", trace=CycleTrace(thought_count=3, mood={"wonder": 0.1, "calm": 1.0})),
+        ),
+        indexing="journaled",
+    )
+    assert journaled_mood_dims(journal) == {"curiosity", "wonder", "calm"}
+    assert journaled_mood_dims(IndexedJournal(events=(), indexing="counted")) == set()
 
 
 # --- export command -------------------------------------------------------------------
